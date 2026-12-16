@@ -1,135 +1,149 @@
 package main
 
 import (
-	"bufio"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"math/rand"
 	"os"
-	"strconv"
 	"strings"
 
-	"github.com/compilyator/VNTU_GoLang/labs/Lab2Data/population"
+	"github.com/shollaron/vntu-lab2-population-stats/analyzer"
 )
 
+const appVersion = "0.3.0"
+
 func main() {
-	reader := bufio.NewReader(os.Stdin)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	// 1. Ввід і перевірка кількості (від 5 до 100)
-	fmt.Print("Введіть кількість значень (5-100): ")
-	text, _ := reader.ReadString('\n')
-	count, err := strconv.Atoi(strings.TrimSpace(text))
-	if err != nil || count < 5 || count > 100 {
-		fmt.Println("Помилка: введіть число від 5 до 100.")
-		return
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printHelp(stdout)
+		return 0
 	}
 
-	// 2. Ввід і перевірка країни (не порожній рядок)
-	fmt.Print("Введіть назву країни (наприклад, Ukraine): ")
-	text, _ = reader.ReadString('\n')
-	country := strings.TrimSpace(text)
-	if country == "" {
-		fmt.Println("Помилка: назва країни не може бути порожньою.")
-		return
+	switch args[0] {
+	case "help", "-h", "--help":
+		printHelp(stdout)
+		return 0
+	case "version", "-v", "--version":
+		fmt.Fprintf(stdout, "country-population-analyzer version %s\n", appVersion)
+		return 0
+	case "analyze":
+		return runAnalyze(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "unknown command: %s\n\n", args[0])
+		printHelp(stderr)
+		return 2
+	}
+}
+
+func runAnalyze(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var count int
+	var subject string
+	var seed int64
+	var hasSeed bool
+
+	fs.IntVar(&count, "count", 0, "number of population samples (5..100)")
+	fs.StringVar(&subject, "subject", "", "country or region name")
+	fs.Int64Var(&seed, "seed", 0, "optional random seed for reproducible generation")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 
-	// 3. Генерація даних і перевірка помилки
-	values, err := population.Generate(count, country)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "seed" {
+			hasSeed = true
+		}
+	})
+
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+
+	if strings.TrimSpace(subject) == "" {
+		fmt.Fprintln(stderr, "error: --subject is required and must not be empty")
+		return 1
+	}
+
+	if count < analyzer.MinCount || count > analyzer.MaxCount {
+		fmt.Fprintf(stderr, "error: --count must be in range [%d..%d], got %d\n", analyzer.MinCount, analyzer.MaxCount, count)
+		return 1
+	}
+
+	raw := generatePopulationSamples(count, seed, hasSeed)
+	series, err := analyzer.NewPopulationSeries(subject, raw)
 	if err != nil {
-		fmt.Println("Помилка генерації:", err)
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	report := series.Analyze()
+	printReport(stdout, report)
+	return 0
+}
+
+func generatePopulationSamples(count int, seed int64, hasSeed bool) []int {
+	var rng *rand.Rand
+	if hasSeed {
+		rng = rand.New(rand.NewSource(seed))
+	} else {
+		rng = rand.New(rand.NewSource(rand.Int63()))
+	}
+
+	samples := make([]int, count)
+	span := analyzer.MaxPopulation - analyzer.MinPopulation + 1
+	for i := 0; i < count; i++ {
+		samples[i] = analyzer.MinPopulation + rng.Intn(span)
+	}
+	return samples
+}
+
+func printReport(w io.Writer, r analyzer.AnalysisReport) {
+	fmt.Fprintf(w, "Subject: %s\n", r.Subject)
+	fmt.Fprintf(w, "Count: %d\n", r.Count)
+	fmt.Fprintf(w, "Min: %d\n", r.Min)
+	fmt.Fprintf(w, "Max: %d\n", r.Max)
+	fmt.Fprintf(w, "Sum: %d\n", r.Sum)
+	fmt.Fprintf(w, "Average: %.2f\n", r.Average)
+
+	fmt.Fprintln(w, "Categories:")
+	for _, c := range r.Categories {
+		fmt.Fprintf(w, "  - %s: %d\n", c.Name, c.Count)
+	}
+
+	fmt.Fprintln(w, "Duplicates:")
+	if len(r.Duplicates) == 0 {
+		fmt.Fprintln(w, "  none")
 		return
 	}
-
-	// Перевіряємо діапазон значень (500..100000 тис. осіб)
-	for _, v := range values {
-		if v < 500 || v > 100000 {
-			fmt.Println("Помилка: значення поза діапазоном 500-100000:", v)
-			return
-		}
+	for _, d := range r.Duplicates {
+		fmt.Fprintf(w, "  - %d (x%d)\n", d.Value, d.Count)
 	}
+}
 
-	fmt.Printf("\nКраїна: %s | Зріз (тис. осіб): %v\n", country, values)
+func printHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  country-population-analyzer <command> [flags]
 
-	// 4. Мінімум, максимум, сума і середнє
-	minVal := values[0]
-	maxVal := values[0]
-	sum := 0
+Commands:
+  analyze   Run population analysis for a country/region
+  help      Show this help message
+  version   Show application version
 
-	for _, v := range values {
-		if v < minVal {
-			minVal = v
-		}
-		if v > maxVal {
-			maxVal = v
-		}
-		sum += v
-	}
-
-	avg := float64(sum) / float64(len(values))
-	fmt.Println("\n--- Статистика ---")
-	fmt.Printf("Мінімум:  %d тис. осіб\n", minVal)
-	fmt.Printf("Максимум: %d тис. осіб\n", maxVal)
-	fmt.Printf("Сума:     %d тис. осіб\n", sum)
-	fmt.Printf("Середнє:  %.2f тис. осіб\n", avg)
-
-	// 5. Підрахунок категорій
-	var small, medium, large, veryLarge int
-	for _, v := range values {
-		if v <= 5000 {
-			small++
-		} else if v <= 25000 {
-			medium++
-		} else if v <= 60000 {
-			large++
-		} else {
-			veryLarge++
-		}
-	}
-	fmt.Println("\n--- Категорії ---")
-	fmt.Printf("Мала (<= 5000):          %d\n", small)
-	fmt.Printf("Середня (5001-25000):    %d\n", medium)
-	fmt.Printf("Велика (25001-60000):    %d\n", large)
-	fmt.Printf("Дуже велика (> 60000):   %d\n", veryLarge)
-
-	// 6. Повтори — спосіб 1: вкладені цикли
-	fmt.Println("\nПовтори (вкладені цикли):")
-	hasDup := false
-	for i := 0; i < len(values); i++ {
-		for j := i + 1; j < len(values); j++ {
-			if values[i] == values[j] {
-				fmt.Printf("  значення %d повторюється (позиції %d і %d)\n", values[i], i+1, j+1)
-				hasDup = true
-			}
-		}
-	}
-	if !hasDup {
-		fmt.Println("  повторів немає")
-	}
-
-	// 7. Повтори — спосіб 2: через map
-	fmt.Println("\nПовтори (через map):")
-	counts := make(map[int]int)
-	for _, v := range values {
-		counts[v]++
-	}
-	hasMapDup := false
-	for val, c := range counts {
-		if c > 1 {
-			fmt.Printf("  значення %d зустрічається %d рази\n", val, c)
-			hasMapDup = true
-		}
-	}
-	if !hasMapDup {
-		fmt.Println("  повторів немає")
-	}
-
-	// 8. Перевірка GenerateWithSeed і порожньої країни
-	fmt.Println("\nПеревірка seed:")
-	a1, _ := population.GenerateWithSeed(count, country, 42)
-	a2, _ := population.GenerateWithSeed(count, country, 42)
-	a3, _ := population.GenerateWithSeed(count, country, 99)
-	fmt.Println("  seed 42 (1):", a1)
-	fmt.Println("  seed 42 (2):", a2)
-	fmt.Println("  seed 99 (3):", a3)
-
-	_, emptyErr := population.Generate(count, "")
-	fmt.Println("Перевірка порожньої країни -> помилка:", emptyErr)
+Flags for "analyze":
+  --subject <name>   Country or region name (required)
+  --count <n>        Number of samples in [5..100] (required)
+  --seed <n>         Optional seed for reproducible generation
+`)
 }
