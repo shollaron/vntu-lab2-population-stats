@@ -64,7 +64,11 @@ func main() {
 	}
 
 	avg := float64(sum) / float64(len(values))
-	fmt.Printf("Мінімум: %d тис. | Максимум: %d тис. | Сума: %d тис. | Середнє: %.2f тис.\n", minVal, maxVal, sum, avg)
+	fmt.Println("\n--- Статистика ---")
+	fmt.Printf("Мінімум:  %d тис. осіб\n", minVal)
+	fmt.Printf("Максимум: %d тис. осіб\n", maxVal)
+	fmt.Printf("Сума:     %d тис. осіб\n", sum)
+	fmt.Printf("Середнє:  %.2f тис. осіб\n", avg)
 
 	// 5. Підрахунок категорій
 	var small, medium, large, veryLarge int
@@ -79,8 +83,11 @@ func main() {
 			veryLarge++
 		}
 	}
-	fmt.Printf("Категорії: мала (<=5000): %d, середня (5001-25000): %d, велика (25001-60000): %d, дуже велика (>60000): %d\n",
-		small, medium, large, veryLarge)
+	fmt.Println("\n--- Категорії ---")
+	fmt.Printf("Мала (<= 5000):          %d\n", small)
+	fmt.Printf("Середня (5001-25000):    %d\n", medium)
+	fmt.Printf("Велика (25001-60000):    %d\n", large)
+	fmt.Printf("Дуже велика (> 60000):   %d\n", veryLarge)
 
 	// 6. Повтори — спосіб 1: вкладені цикли
 	fmt.Println("\nПовтори (вкладені цикли):")
