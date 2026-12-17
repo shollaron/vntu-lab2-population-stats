@@ -213,6 +213,8 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	report := series.Analyze()
+
 	var jsonBytes []byte
 	if visited["save"] {
 		jsonBytes, err = analyzer.MarshalDatasetJSON(doc)
@@ -222,7 +224,27 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	report := series.Analyze()
+	var htmlBytes []byte
+	if visited["report"] {
+		tmplBytes, tmplErr := analyzer.ReadFileLimited(analyzer.DefaultTemplatePath)
+		if tmplErr != nil {
+			fmt.Fprintf(stderr, "помилка шаблону: %v\n", tmplErr)
+			return 1
+		}
+
+		view, viewErr := analyzer.BuildHTMLReportView(doc, series, report, currentMode, now)
+		if viewErr != nil {
+			fmt.Fprintf(stderr, "помилка шаблону: %v\n", viewErr)
+			return 1
+		}
+
+		htmlBytes, err = analyzer.RenderHTMLReportTemplate(string(tmplBytes), view)
+		if err != nil {
+			fmt.Fprintf(stderr, "помилка шаблону: %v\n", err)
+			return 1
+		}
+	}
+
 	printAnalysis(stdout, series.Subject(), report)
 
 	if visited["save"] {
@@ -234,8 +256,15 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if visited["report"] {
-		fmt.Fprintln(stderr, "помилка шаблону: генерація HTML буде підключена на наступному кроці")
-		return 1
+		if writeErr := analyzer.WriteNewFileExclusive(*reportPath, htmlBytes); writeErr != nil {
+			if visited["save"] {
+				fmt.Fprintf(stderr, "помилка запису: JSON вже збережено у %q, але не вдалося створити HTML-звіт: %v\n", *savePath, writeErr)
+			} else {
+				fmt.Fprintf(stderr, "помилка запису: %v\n", writeErr)
+			}
+			return 1
+		}
+		fmt.Fprintf(stdout, "HTML-звіт створено: %s\n", *reportPath)
 	}
 
 	return 0
