@@ -8,11 +8,16 @@ import (
 	"math/rand"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/shollaron/vntu-lab2-population-stats/analyzer"
 )
 
-const appVersion = "0.3.0"
+const (
+	appName          = "country-population-analyzer"
+	appVersion       = "0.4.0"
+	defaultOfflineIn = "dataset.json"
+)
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -20,8 +25,8 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		printHelp(stdout)
-		return 0
+		printHelp(stderr)
+		return 2
 	}
 
 	switch args[0] {
@@ -29,29 +34,67 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printHelp(stdout)
 		return 0
 	case "version", "-v", "--version":
-		fmt.Fprintf(stdout, "country-population-analyzer version %s\n", appVersion)
+		fmt.Fprintf(stdout, "%s version %s\n", appName, appVersion)
 		return 0
 	case "analyze":
 		return runAnalyze(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "unknown command: %s\n\n", args[0])
+		fmt.Fprintf(stderr, "невідома підкоманда: %q\n\n", args[0])
 		printHelp(stderr)
 		return 2
 	}
+}
+
+func printHelp(w io.Writer) {
+	fmt.Fprintf(w, `%s — аналізатор вибірок чисельності населення (онлайн та офлайн режими)
+
+Використання:
+  %s help
+  %s version
+  %s analyze [прапорці]
+
+Режим online (типовий, якщо --mode не вказано):
+  Генерує вибірку з %d..%d значень у межах %d..%d для --subject.
+  Прапорці:
+    --mode online        режим генерації (типовий)
+    --subject <текст>    обов'язкова непорожня назва предмета аналізу
+    --count <число>      обов'язкова кількість значень (%d..%d)
+    --seed <число>       необов'язковий seed для генератора
+    --save <шлях>        зберегти первинний набір у новий JSON-файл (перезапис заборонено)
+    --report <шлях>      зберегти HTML-звіт у новий файл (перезапис заборонено)
+
+Режим offline:
+  Читає збережений JSON-набір із диска (типово %s від поточного каталогу) і рахує статистику заново.
+  Генератор у цьому режимі не викликається.
+  Прапорці:
+    --mode offline       режим читання з JSON-файлу
+    --input <шлях>       шлях до вхідного JSON (типово %s)
+    --report <шлях>      зберегти HTML-звіт у новий файл (перезапис заборонено)
+
+Зауваження щодо безпеки й файлів:
+  - Наявні файли ніколи не перезаписуються (створюються з забороною заміни).
+  - Батьківські каталоги автоматично не створюються.
+  - Порожні шляхи, зайві позиційні аргументи та несумісні прапорці відхиляються (код 2).
+`,
+		appName, appName, appName, appName,
+		analyzer.MinCount, analyzer.MaxCount, analyzer.MinPopulation, analyzer.MaxPopulation,
+		analyzer.MinCount, analyzer.MaxCount,
+		defaultOfflineIn, defaultOfflineIn,
+	)
 }
 
 func runAnalyze(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	var count int
-	var subject string
-	var seed int64
-	var hasSeed bool
-
-	fs.IntVar(&count, "count", 0, "number of population samples (5..100)")
-	fs.StringVar(&subject, "subject", "", "country or region name")
-	fs.Int64Var(&seed, "seed", 0, "optional random seed for reproducible generation")
+	mode := fs.String("mode", "online", "режим роботи: online або offline")
+	subject := fs.String("subject", "", "назва країни або регіону")
+	count := fs.Int("count", 0, "кількість значень у вибірці")
+	seed := fs.Int64("seed", 0, "seed генератора")
+	hasSeed := false
+	savePath := fs.String("save", "", "шлях до нового JSON-файлу")
+	inputPath := fs.String("input", defaultOfflineIn, "шлях до вхідного JSON-файлу для offline")
+	reportPath := fs.String("report", "", "шлях до нового HTML-звіту")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -60,90 +103,181 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "seed" {
-			hasSeed = true
-		}
-	})
-
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "помилка CLI: зайві позиційні аргументи не підтримуються")
 		return 2
 	}
 
-	if strings.TrimSpace(subject) == "" {
-		fmt.Fprintln(stderr, "error: --subject is required and must not be empty")
-		return 1
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	hasSeed = visited["seed"]
+
+	if visited["save"] && strings.TrimSpace(*savePath) == "" {
+		fmt.Fprintln(stderr, "помилка CLI: шлях --save не може бути порожнім")
+		return 2
+	}
+	if visited["input"] && strings.TrimSpace(*inputPath) == "" {
+		fmt.Fprintln(stderr, "помилка CLI: шлях --input не може бути порожнім")
+		return 2
+	}
+	if visited["report"] && strings.TrimSpace(*reportPath) == "" {
+		fmt.Fprintln(stderr, "помилка CLI: шлях --report не може бути порожнім")
+		return 2
+	}
+	if visited["save"] && visited["report"] {
+		if err := analyzer.EnsureDistinctOutputPaths(*savePath, *reportPath); err != nil {
+			fmt.Fprintf(stderr, "помилка CLI: %v\n", err)
+			return 2
+		}
 	}
 
-	if count < analyzer.MinCount || count > analyzer.MaxCount {
-		fmt.Fprintf(stderr, "error: --count must be in range [%d..%d], got %d\n", analyzer.MinCount, analyzer.MaxCount, count)
-		return 1
+	var currentMode string
+	if !visited["mode"] {
+		currentMode = "online"
+	} else {
+		currentMode = strings.TrimSpace(*mode)
 	}
 
-	raw := generatePopulationSamples(count, seed, hasSeed)
-	series, err := analyzer.NewPopulationSeries(subject, raw)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
-		return 1
+	var (
+		series analyzer.PopulationSeries
+		doc    analyzer.DatasetDocument
+		err    error
+	)
+
+	now := time.Now()
+
+	switch currentMode {
+	case "online":
+		if visited["input"] {
+			fmt.Fprintln(stderr, "помилка CLI: прапорець --input заборонено в режимі online")
+			return 2
+		}
+		if !visited["subject"] {
+			fmt.Fprintln(stderr, "помилка CLI: прапорець --subject є обов'язковим у режимі online")
+			return 2
+		}
+		if !visited["count"] {
+			fmt.Fprintln(stderr, "помилка CLI: прапорець --count є обов'язковим у режимі online")
+			return 2
+		}
+
+		values, genErr := generateSampleValues(*count, *seed, hasSeed)
+		if genErr != nil {
+			fmt.Fprintf(stderr, "помилка генератора: %v\n", genErr)
+			return 1
+		}
+
+		series, err = analyzer.NewPopulationSeries(*subject, values)
+		if err != nil {
+			fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+			return 1
+		}
+
+		var seedPtr *int64
+		if hasSeed {
+			v := *seed
+			seedPtr = &v
+		}
+		doc = analyzer.BuildDatasetDocument(series, now, seedPtr)
+
+	case "offline":
+		for _, forbidden := range []string{"count", "subject", "seed", "save"} {
+			if visited[forbidden] {
+				fmt.Fprintf(stderr, "помилка CLI: прапорець --%s заборонено в режимі offline\n", forbidden)
+				return 2
+			}
+		}
+
+		raw, readErr := analyzer.ReadFileLimited(*inputPath)
+		if readErr != nil {
+			fmt.Fprintf(stderr, "помилка читання: %v\n", readErr)
+			return 1
+		}
+
+		doc, err = analyzer.ParseDatasetJSON(strings.NewReader(string(raw)))
+		if err != nil {
+			fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+			return 1
+		}
+
+		series, err = doc.ToSeries()
+		if err != nil {
+			fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+			return 1
+		}
+
+	default:
+		fmt.Fprintf(stderr, "помилка CLI: невідомий режим %q (очікується online або offline)\n", *mode)
+		return 2
+	}
+
+	var jsonBytes []byte
+	if visited["save"] {
+		jsonBytes, err = analyzer.MarshalDatasetJSON(doc)
+		if err != nil {
+			fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+			return 1
+		}
 	}
 
 	report := series.Analyze()
-	printReport(stdout, report)
+	printAnalysis(stdout, series.Subject(), report)
+
+	if visited["save"] {
+		if writeErr := analyzer.WriteNewFileExclusive(*savePath, jsonBytes); writeErr != nil {
+			fmt.Fprintf(stderr, "помилка запису: %v\n", writeErr)
+			return 1
+		}
+		fmt.Fprintf(stdout, "JSON збережено: %s\n", *savePath)
+	}
+
+	if visited["report"] {
+		fmt.Fprintln(stderr, "помилка шаблону: генерація HTML буде підключена на наступному кроці")
+		return 1
+	}
+
 	return 0
 }
 
-func generatePopulationSamples(count int, seed int64, hasSeed bool) []int {
+func generateSampleValues(count int, seed int64, hasSeed bool) ([]int, error) {
+	if count < analyzer.MinCount || count > analyzer.MaxCount {
+		return nil, fmt.Errorf("кількість значень має бути в межах [%d..%d], отримано %d", analyzer.MinCount, analyzer.MaxCount, count)
+	}
+
 	var rng *rand.Rand
 	if hasSeed {
 		rng = rand.New(rand.NewSource(seed))
 	} else {
-		rng = rand.New(rand.NewSource(rand.Int63()))
+		rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 	}
 
-	samples := make([]int, count)
 	span := analyzer.MaxPopulation - analyzer.MinPopulation + 1
+	values := make([]int, count)
 	for i := 0; i < count; i++ {
-		samples[i] = analyzer.MinPopulation + rng.Intn(span)
+		values[i] = analyzer.MinPopulation + rng.Intn(span)
 	}
-	return samples
+	return values, nil
 }
 
-func printReport(w io.Writer, r analyzer.AnalysisReport) {
-	fmt.Fprintf(w, "Subject: %s\n", r.Subject)
-	fmt.Fprintf(w, "Count: %d\n", r.Count)
-	fmt.Fprintf(w, "Min: %d\n", r.Min)
-	fmt.Fprintf(w, "Max: %d\n", r.Max)
-	fmt.Fprintf(w, "Sum: %d\n", r.Sum)
-	fmt.Fprintf(w, "Average: %.2f\n", r.Average)
-
+func printAnalysis(w io.Writer, subject string, report analyzer.AnalysisReport) {
+	fmt.Fprintf(w, "Subject: %s\n", subject)
+	fmt.Fprintf(w, "Count: %d\n", report.Count)
+	fmt.Fprintf(w, "Min: %d\n", report.Min)
+	fmt.Fprintf(w, "Max: %d\n", report.Max)
+	fmt.Fprintf(w, "Sum: %d\n", report.Sum)
+	fmt.Fprintf(w, "Average: %.2f\n", report.Average)
 	fmt.Fprintln(w, "Categories:")
-	for _, c := range r.Categories {
-		fmt.Fprintf(w, "  - %s: %d\n", c.Name, c.Count)
+	for _, cat := range report.Categories {
+		fmt.Fprintf(w, "  - %s: %d\n", cat.Name, cat.Count)
 	}
-
 	fmt.Fprintln(w, "Duplicates:")
-	if len(r.Duplicates) == 0 {
+	if len(report.Duplicates) == 0 {
 		fmt.Fprintln(w, "  none")
 		return
 	}
-	for _, d := range r.Duplicates {
-		fmt.Fprintf(w, "  - %d (x%d)\n", d.Value, d.Count)
+	for _, dup := range report.Duplicates {
+		fmt.Fprintf(w, "  - %d: %d\n", dup.Value, dup.Count)
 	}
-}
-
-func printHelp(w io.Writer) {
-	fmt.Fprint(w, `Usage:
-  country-population-analyzer <command> [flags]
-
-Commands:
-  analyze   Run population analysis for a country/region
-  help      Show this help message
-  version   Show application version
-
-Flags for "analyze":
-  --subject <name>   Country or region name (required)
-  --count <n>        Number of samples in [5..100] (required)
-  --seed <n>         Optional seed for reproducible generation
-`)
 }
