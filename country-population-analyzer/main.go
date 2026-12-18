@@ -5,10 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math/rand"
 	"os"
 	"strings"
 
+	"github.com/compilyator/VNTU_GoLang/labs/Lab2Data/population"
 	"github.com/shollaron/vntu-lab2-population-stats/analyzer"
 )
 
@@ -71,7 +71,8 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	if strings.TrimSpace(subject) == "" {
+	country := strings.TrimSpace(subject)
+	if country == "" {
 		fmt.Fprintln(stderr, "error: --subject is required and must not be empty")
 		return 1
 	}
@@ -81,8 +82,22 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	raw := generatePopulationSamples(count, seed, hasSeed)
-	series, err := analyzer.NewPopulationSeries(subject, raw)
+	var (
+		raw []int
+		err error
+	)
+	if hasSeed {
+		raw, err = population.GenerateWithSeed(count, country, seed)
+	} else {
+		raw, err = population.Generate(count, country)
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	series, err := analyzer.NewPopulationSeries(country, raw)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -91,22 +106,6 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 	report := series.Analyze()
 	printReport(stdout, report)
 	return 0
-}
-
-func generatePopulationSamples(count int, seed int64, hasSeed bool) []int {
-	var rng *rand.Rand
-	if hasSeed {
-		rng = rand.New(rand.NewSource(seed))
-	} else {
-		rng = rand.New(rand.NewSource(rand.Int63()))
-	}
-
-	samples := make([]int, count)
-	span := analyzer.MaxPopulation - analyzer.MinPopulation + 1
-	for i := 0; i < count; i++ {
-		samples[i] = analyzer.MinPopulation + rng.Intn(span)
-	}
-	return samples
 }
 
 func printReport(w io.Writer, r analyzer.AnalysisReport) {
