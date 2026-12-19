@@ -38,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "analyze":
 		return runAnalyze(args[1:], stdout, stderr)
+	case "migrate-unit":
+		return runMigrateUnit(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "невідома підкоманда: %q\n\n", args[0])
 		printHelp(stderr)
@@ -52,6 +54,7 @@ func printHelp(w io.Writer) {
   %s help
   %s version
   %s analyze [прапорці]
+  %s migrate-unit --input <шлях> --output <шлях>
 
 Режим online (типовий, якщо --mode не вказано):
   Генерує вибірку з %d..%d значень у межах %d..%d для --subject.
@@ -71,12 +74,19 @@ func printHelp(w io.Writer) {
     --input <шлях>       шлях до вхідного JSON (типово %s)
     --report <шлях>      зберегти HTML-звіт у новий файл (перезапис заборонено)
 
+Команда migrate-unit:
+  Читає та перевіряє наявний JSON-набір, замінює "unit": "осіб" на "unit": "тис. осіб",
+  зберігає всі значення, порядок, повтори та метадані і записує новий файл через WriteNewFileExclusive.
+  Прапорці:
+    --input <шлях>       обов'язковий шлях до вхідного JSON-файлу
+    --output <шлях>      обов'язковий шлях до нового вихідного JSON-файлу
+
 Зауваження щодо безпеки й файлів:
   - Наявні файли ніколи не перезаписуються (створюються з забороною заміни).
   - Батьківські каталоги автоматично не створюються.
   - Порожні шляхи, зайві позиційні аргументи та несумісні прапорці відхиляються (код 2).
 `,
-		appName, appName, appName, appName,
+		appName, appName, appName, appName, appName,
 		analyzer.MinCount, analyzer.MaxCount, analyzer.MinPopulation, analyzer.MaxPopulation,
 		analyzer.MinCount, analyzer.MaxCount,
 		defaultOfflineIn, defaultOfflineIn,
@@ -267,6 +277,72 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "HTML-звіт створено: %s\n", *reportPath)
 	}
 
+	return 0
+}
+
+func runMigrateUnit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate-unit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	inputPath := fs.String("input", "", "шлях до вхідного JSON-файлу")
+	outputPath := fs.String("output", "", "шлях до нового вихідного JSON-файлу")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "помилка CLI: зайві позиційні аргументи не підтримуються")
+		return 2
+	}
+
+	inClean := strings.TrimSpace(*inputPath)
+	outClean := strings.TrimSpace(*outputPath)
+	if inClean == "" {
+		fmt.Fprintln(stderr, "помилка CLI: прапорець --input є обов'язковим і не може бути порожнім")
+		return 2
+	}
+	if outClean == "" {
+		fmt.Fprintln(stderr, "помилка CLI: прапорець --output є обов'язковим і не може бути порожнім")
+		return 2
+	}
+
+	raw, readErr := analyzer.ReadFileLimited(inClean)
+	if readErr != nil {
+		fmt.Fprintf(stderr, "помилка читання: %v\n", readErr)
+		return 1
+	}
+
+	doc, err := analyzer.ParseDatasetJSON(strings.NewReader(string(raw)))
+	if err != nil {
+		fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+		return 1
+	}
+
+	if _, seriesErr := doc.ToSeries(); seriesErr != nil {
+		fmt.Fprintf(stderr, "помилка даних: %v\n", seriesErr)
+		return 1
+	}
+
+	if strings.TrimSpace(doc.Unit) == "осіб" {
+		doc.Unit = "тис. осіб"
+	}
+
+	jsonBytes, err := analyzer.MarshalDatasetJSON(doc)
+	if err != nil {
+		fmt.Fprintf(stderr, "помилка даних: %v\n", err)
+		return 1
+	}
+
+	if writeErr := analyzer.WriteNewFileExclusive(outClean, jsonBytes); writeErr != nil {
+		fmt.Fprintf(stderr, "помилка запису: %v\n", writeErr)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "Оновлений JSON збережено: %s\n", outClean)
 	return 0
 }
 
